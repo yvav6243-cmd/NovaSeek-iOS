@@ -1,5 +1,6 @@
 import Foundation
 import AppCore
+import ModelManager
 #if canImport(CoreML)
 import CoreML
 #endif
@@ -72,17 +73,13 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
 
     public var loadedModel: InstalledModelRecord? {
         get async {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return currentRecord
+            stateLock.withLock { currentRecord }
         }
     }
 
     public var isModelLoaded: Bool {
         get async {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return currentRecord != nil
+            stateLock.withLock { currentRecord != nil }
         }
     }
 
@@ -169,7 +166,6 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                 #else
                 mparams.n_gpu_layers = snapshot.hasMetalGPU ? gpuLayers : 0
                 #endif
-                mparams.use_mmap = true
 
                 guard let loadedModel = llama_model_load_from_file(modelFileURL.path, mparams) else {
                     continuation.resume(throwing: NovaSeekError.modelLoadFailed("llama_model_load_from_file вернул nil для \(record.descriptor.name)."))
@@ -334,7 +330,11 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                 }
                 defer { llama_sampler_free(sampler) }
 
-                llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, parameters.repeatPenalty, 0.0, 0.0))
+                let nVocab = llama_vocab_n_tokens(vocab)
+                llama_sampler_chain_add(
+                    sampler,
+                    llama_sampler_init_penalties(nVocab, 64, parameters.repeatPenalty, 0.0, 0.0)
+                )
                 if parameters.temperature <= 0.01 {
                     llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
                 } else {
@@ -480,17 +480,13 @@ public final class CoreMLInferenceBackend: AIBackendProtocol, @unchecked Sendabl
 
     public var loadedModel: InstalledModelRecord? {
         get async {
-            lock.lock()
-            defer { lock.unlock() }
-            return currentRecord
+            lock.withLock { currentRecord }
         }
     }
 
     public var isModelLoaded: Bool {
         get async {
-            lock.lock()
-            defer { lock.unlock() }
-            return currentRecord != nil
+            lock.withLock { currentRecord != nil }
         }
     }
 
@@ -509,10 +505,10 @@ public final class CoreMLInferenceBackend: AIBackendProtocol, @unchecked Sendabl
         let config = MLModelConfiguration()
         config.computeUnits = .all // Neural Engine + Metal GPU + CPU
         let loaded = try await MLModel.load(contentsOf: modelFileURL, configuration: config)
-        lock.lock()
-        self.mlModel = loaded
-        self.currentRecord = record
-        lock.unlock()
+        lock.withLock {
+            self.mlModel = loaded
+            self.currentRecord = record
+        }
         #else
         throw NovaSeekError.modelLoadFailed("Core ML недоступен на данной платформе.")
         #endif
@@ -520,12 +516,12 @@ public final class CoreMLInferenceBackend: AIBackendProtocol, @unchecked Sendabl
 
     public func unloadModel() async {
         cancelFlag.cancel()
-        lock.lock()
-        #if canImport(CoreML)
-        mlModel = nil
-        #endif
-        currentRecord = nil
-        lock.unlock()
+        lock.withLock {
+            #if canImport(CoreML)
+            mlModel = nil
+            #endif
+            currentRecord = nil
+        }
     }
 
     public func clearKVCache() async {}
@@ -617,9 +613,9 @@ public final class LocalAICoordinator: AIBackendProtocol, @unchecked Sendable {
         await coreMLBackend.unloadModel()
 
         let target: AIBackendProtocol = (record.descriptor.format == .coreML) ? coreMLBackend : llamaBackend
-        lock.lock()
-        activeBackend = target
-        lock.unlock()
+        lock.withLock {
+            activeBackend = target
+        }
 
         try await target.loadModel(
             record,
