@@ -20,47 +20,41 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Record Xcode & iOS SDK Versions
+        run: |
+          mkdir -p Build/Logs
+          xcodebuild -version | tee Build/Logs/sdk_info.log
+          xcodebuild -showsdks | grep iphoneos | tee -a Build/Logs/sdk_info.log
+
       - name: Run Unit, Integration & Security Tests (All 13 Modules)
-        run: swift test --parallel
+        run: swift test --parallel | tee Build/Logs/swift_test.log
 
-      - name: Install XcodeGen & Generate NovaSeek.xcodeproj
+      - name: Install XcodeGen
+        run: brew list xcodegen || brew install xcodegen
+
+      - name: Build & Validate Sideloadly-Ready IPA (Scripts/build_ipa.sh + Scripts/validate_ipa.sh)
         run: |
-          brew list xcodegen || brew install xcodegen
-          xcodegen generate
+          chmod +x Scripts/build_ipa.sh Scripts/validate_ipa.sh
+          bash Scripts/build_ipa.sh
 
-      - name: Build Native iPhone Release App (arm64) & Package IPA
-        run: |
-          xcodebuild build \
-            -project NovaSeek.xcodeproj \
-            -scheme NovaSeek \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-
-          mkdir -p build/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/NovaSeek.app build/Payload/
-          codesign --force --deep --sign - build/Payload/NovaSeek.app || true
-          cd build && zip -qry NovaSeek-iPhone.ipa Payload
-
-      - name: Upload NovaSeek-iPhone.ipa Workflow Artifact
+      - name: Upload Build/IPA/NovaSeek.ipa & Build/Logs Bundle Artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NovaSeek-iPhone-IPA
-          path: build/NovaSeek-iPhone.ipa
+          name: NovaSeek-Build-Output
+          path: |
+            Build/IPA/NovaSeek.ipa
+            Build/Logs/*.log
 
-      - name: Publish Updated IPA to GitHub Releases
+      - name: Publish Sideloadly-Verified IPA to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: "NovaSeek v2.0 — Personal Local AI for iPhone (Maximum Security Edition)"
+          tag_name: v2.0.1
+          name: "NovaSeek v2.0.1 — Sideloadly Verified Build (Fixed App Extension Placeholder)"
           body: |
-            ### NovaSeek v2.0 — Native On-Device AI Assistant for iPhone
-            - **AES-256-GCM Encrypted Database**: Full encryption of chats, DeepSeek imports, `<think>` traces, attachments, and local AI memory with HMAC-SHA256 blind search index (zero plaintext on disk).
-            - **Keychain + Secure Enclave**: Hardware-backed key protection (`WhenUnlockedThisDeviceOnly`).
-            - **Face ID & App Switcher Protection**: Configurable biometric lock with passcode fallback and multitasking privacy curtain.
-            - **Local GGUF (llama.cpp Metal GPU) + Core ML + Privacy-Safe Web Search**.
-          files: build/NovaSeek-iPhone.ipa
+            ### NovaSeek v2.0.1 — Sideloadly Ready IPA for iPhone
+            - **Fixed Sideloadly `IXErrorDomain Code=2 / Code=17`**: Preserved complete `NSExtension` dictionary (`NSExtensionPointIdentifier`, `NSExtensionPrincipalClass`, `NSExtensionActivationRule`) in `PlugIns/NovaSeekShareExtension.appex/Info.plist` and `App/Info.plist` (`GENERATE_INFOPLIST_FILE=NO`).
+            - **Inside-Out Strict Code Signing**: Signed `Frameworks/llama.framework` → `PlugIns/NovaSeekShareExtension.appex` → `NovaSeek.app` and removed restricted `extended-virtual-addressing` entitlement incompatible with Free Apple IDs.
+            - **Verified by 12-Point Automated `Scripts/validate_ipa.sh`**.
+          files: Build/IPA/NovaSeek.ipa
           prerelease: false
