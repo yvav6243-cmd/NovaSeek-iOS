@@ -322,6 +322,7 @@ public final class ChatOrchestrator: ObservableObject {
         continuationTargetMessage: ChatMessage?
     ) {
         activeGenerationTask?.cancel()
+        activityStatus = .processingContext(tokens: max(1, latestUserPrompt.count / 3))
         activeGenerationTask = Task { [weak self] in
             guard let self else { return }
             await self.runPipelineInternal(
