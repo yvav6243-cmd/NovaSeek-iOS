@@ -23,9 +23,7 @@ private final class DeterministicTestBackend: AIBackendProtocol, @unchecked Send
 
     var loadedModel: InstalledModelRecord? {
         get async {
-            lock.lock()
-            defer { lock.unlock() }
-            return currentModel
+            lock.withLock { currentModel }
         }
     }
 
@@ -207,11 +205,10 @@ final class NovaSeekComprehensiveTests: XCTestCase {
             let fileURL = dir.appendingPathComponent(fileName)
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 let rawBytes = try Data(contentsOf: fileURL)
-                let rawLatin = String(decoding: rawBytes, as: ISOLatin1.self)
-                XCTAssertFalse(rawLatin.contains(secretChatPhrase), "Plaintext chat leaked in \(fileName)!")
-                XCTAssertFalse(rawLatin.contains(secretDeepSeekPhrase), "Plaintext DeepSeek import leaked in \(fileName)!")
-                XCTAssertFalse(rawLatin.contains(secretMemoryPhrase), "Plaintext AI memory leaked in \(fileName)!")
-                XCTAssertFalse(rawLatin.contains("PrivateDeepSeekTitle_4410"), "Plaintext DeepSeek title leaked in \(fileName)!")
+                XCTAssertNil(rawBytes.range(of: Data(secretChatPhrase.utf8)), "Plaintext chat leaked in \(fileName)!")
+                XCTAssertNil(rawBytes.range(of: Data(secretDeepSeekPhrase.utf8)), "Plaintext DeepSeek import leaked in \(fileName)!")
+                XCTAssertNil(rawBytes.range(of: Data(secretMemoryPhrase.utf8)), "Plaintext AI memory leaked in \(fileName)!")
+                XCTAssertNil(rawBytes.range(of: Data("PrivateDeepSeekTitle_4410".utf8)), "Plaintext DeepSeek title leaked in \(fileName)!")
             }
         }
 
@@ -252,10 +249,9 @@ final class NovaSeekComprehensiveTests: XCTestCase {
         let strongPassword = "CorrectHorse-BatteryStaple-2026!"
         let encryptedVault = try db.exportEncryptedBackup(password: strongPassword)
 
-        // Verify encrypted backup does NOT contain plaintext
-        let rawText = String(decoding: encryptedVault, as: ISOLatin1.self)
-        XCTAssertFalse(rawText.contains("Конфиденциальный"))
-        XCTAssertFalse(rawText.contains("Финансовая"))
+        // Verify encrypted backup does NOT contain plaintext UTF-8 bytes
+        XCTAssertNil(encryptedVault.range(of: Data("Конфиденциальный".utf8)))
+        XCTAssertNil(encryptedVault.range(of: Data("Финансовая".utf8)))
 
         // Wrong password must fail AES-GCM authentication
         let (restoreDB, _, restoreDir) = try makeIsolatedVaultDatabase()

@@ -13,6 +13,7 @@ import ChatEngine
 
 public struct ChatHistorySidebarView: View {
     @ObservedObject public var orchestrator: ChatOrchestrator
+    @ObservedObject private var store: ConversationStore
     public let onSelectConversation: () -> Void
     public let onOpenModelManager: () -> Void
     public let onOpenDeepSeekImport: () -> Void
@@ -36,6 +37,7 @@ public struct ChatHistorySidebarView: View {
         onOpenSettings: @escaping () -> Void
     ) {
         self.orchestrator = orchestrator
+        self.store = orchestrator.conversationStore
         self.onSelectConversation = onSelectConversation
         self.onOpenModelManager = onOpenModelManager
         self.onOpenDeepSeekImport = onOpenDeepSeekImport
@@ -46,7 +48,6 @@ public struct ChatHistorySidebarView: View {
 
     public var body: some View {
         let lang = orchestrator.settings.language
-        let store = orchestrator.conversationStore
 
         VStack(spacing: 0) {
             // Header + New Chat Button
@@ -77,7 +78,7 @@ public struct ChatHistorySidebarView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(L10n.tr(.searchChatsPlaceholder, language: lang), text: $orchestrator.conversationStore.searchQuery)
+                TextField(L10n.tr(.searchChatsPlaceholder, language: lang), text: $store.searchQuery)
                     .font(.system(size: 14.5))
                 if !store.searchQuery.isEmpty {
                     Button {

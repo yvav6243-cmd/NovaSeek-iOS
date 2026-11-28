@@ -281,7 +281,7 @@ public struct NovaSeekRootView: View {
 
     private func modelSelectorPill(language: AppLanguage) -> some View {
         Menu {
-            Toggle(L10n.tr(.autoRouter, language: language), isOn: $orchestrator.settings.smartRouterEnabled)
+            Toggle(L10n.tr(.autoRouter, language: language), isOn: $settings.smartRouterEnabled)
             Divider()
             if modelStore.installedModels.isEmpty {
                 Button("Скачать первую модель...") {
