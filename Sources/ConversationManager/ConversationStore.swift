@@ -238,7 +238,18 @@ public final class ConversationStore: ObservableObject {
         }
     }
 
-    /// Truncates from `sequenceIndex` onward so editing a user prompt or regenerating cleanly branches from that turn.
+    /// Switches an assistant message between saved regenerated variants (`< 1 / N >`) and persists the user's preferred version.
+    public func selectResponseVariant(messageID: UUID, variantIndex: Int) {
+        guard let idx = activeMessages.firstIndex(where: { $0.id == messageID }) else { return }
+        var msg = activeMessages[idx]
+        guard variantIndex >= 0, variantIndex < msg.responseVariants.count else { return }
+        msg.applyVariant(at: variantIndex)
+        activeMessages[idx] = msg
+        try? db.saveMessage(msg, updateConversationMetadata: true)
+        conversations = (try? db.fetchConversations()) ?? conversations
+    }
+
+    /// Truncates from `sequenceIndex` onward so editing a user prompt cleanly branches from that turn.
     public func truncateMessagesFrom(conversationID: UUID, sequenceIndex: Int) {
         try? db.deleteMessagesFromSequence(conversationID: conversationID, fromSequenceInclusive: sequenceIndex)
         if conversationID == activeConversationID {
@@ -257,11 +268,15 @@ public final class ConversationStore: ObservableObject {
         memorySection: String?,
         webSearchSection: String?,
         maxContextTokens: Int,
-        reservedOutputTokens: Int
+        reservedOutputTokens: Int,
+        excludingMessageID: UUID? = nil
     ) -> [PromptTurn] {
-        let messages = (conversationID == activeConversationID)
+        var messages = (conversationID == activeConversationID)
             ? activeMessages
             : ((try? db.fetchMessages(for: conversationID)) ?? [])
+        if let excludingMessageID {
+            messages.removeAll(where: { $0.id == excludingMessageID })
+        }
 
         let availableInputTokens = max(640, maxContextTokens - min(reservedOutputTokens, maxContextTokens / 2) - 96)
         let availableChars = availableInputTokens * 3
@@ -375,8 +390,8 @@ public final class ConversationStore: ObservableObject {
 
         _ = tryAppend("ВЕЧНАЯ ПАМЯТЬ И МЕЛКИЕ ДЕТАЛИ ЭТОГО ЧАТА (строго учитывай все детали, внешность, предметы, обещания и прошлые события):")
 
-        // 1. Pinned Core Canon (Character sheets, core rules, opening premises)
-        let coreFacts = facts.filter { $0.isPinnedCore || $0.importance >= 9 }.prefix(20)
+        // 1. Pinned Core Canon (Character sheets, core rules, opening premises) — kept crisp for fast TTFT
+        let coreFacts = facts.filter { $0.isPinnedCore || $0.importance >= 9 }.prefix(14)
         var includedFactIDs = Set<UUID>()
         if !coreFacts.isEmpty {
             _ = tryAppend("[Базовый канон и персонажи]:")
@@ -387,13 +402,12 @@ public final class ConversationStore: ObservableObject {
             }
         }
 
-        // 2. Dynamic Micro-Fact Recall across ALL hundreds/thousands of stored facts (even tiny details from 500 pages ago!)
+        // 2. Dynamic Micro-Fact Recall across ALL hundreds/thousands of stored facts
         var scoredMicroFacts: [(ConversationFact, Double)] = []
         for fact in facts where !includedFactIDs.contains(fact.id) {
             let overlap = fact.stemKeywords.reduce(0) { $0 + (sceneStems.contains($1) ? 1 : 0) }
             let subjectStem = MorphologyStemmer.stemSingleWord(fact.subject.lowercased())
             let subjectHit = sceneStems.contains(subjectStem) ? 2.5 : 0.0
-            // Prioritize facts from earlier pages outside the current verbatim window, plus high-overlap micro-details
             let outsideWindowBonus = fact.sourceSequenceIndex < earliestVerbatimSeq ? 1.5 : 0.2
             let score = Double(overlap) * 3.2 + subjectHit + Double(fact.importance) * 0.35 + outsideWindowBonus
             if overlap > 0 || subjectHit > 0 || (earliestVerbatimSeq > 0 && fact.importance >= 8) {
@@ -402,7 +416,7 @@ public final class ConversationStore: ObservableObject {
         }
         scoredMicroFacts.sort { $0.1 > $1.1 }
 
-        let topMicroFacts = scoredMicroFacts.prefix(48).map(\.0).sorted { $0.sourceSequenceIndex < $1.sourceSequenceIndex }
+        let topMicroFacts = scoredMicroFacts.prefix(28).map(\.0).sorted { $0.sourceSequenceIndex < $1.sourceSequenceIndex }
         if !topMicroFacts.isEmpty {
             _ = tryAppend("[Вспомненные детали, предметы, отношения и мелочи по текущей сцене]:")
             for mf in topMicroFacts {

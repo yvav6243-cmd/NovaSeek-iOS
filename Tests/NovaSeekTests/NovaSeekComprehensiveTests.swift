@@ -20,6 +20,7 @@ private final class DeterministicTestBackend: AIBackendProtocol, @unchecked Send
     private let lock = NSLock()
     private var currentModel: InstalledModelRecord?
     private var cancelled = false
+    private var generationCounter = 0
 
     var loadedModel: InstalledModelRecord? {
         get async {
@@ -64,6 +65,8 @@ private final class DeterministicTestBackend: AIBackendProtocol, @unchecked Send
     ) -> AsyncThrowingStream<GenerationStreamEvent, Error> {
         lock.lock()
         cancelled = false
+        generationCounter += 1
+        let genIndex = generationCounter
         let model = currentModel
         lock.unlock()
 
@@ -79,7 +82,7 @@ private final class DeterministicTestBackend: AIBackendProtocol, @unchecked Send
                     continuation.yield(.reasoningToken("Анализирую импортированный и текущий контекст диалога..."))
                 }
 
-                let chunks = ["Ответ ", "от модели ", model.descriptor.name, " готов."]
+                let chunks = ["Вариант #\(genIndex): ", "ответ от модели ", model.descriptor.name, " готов."]
                 for chunk in chunks {
                     self.lock.lock()
                     let isStopped = self.cancelled
@@ -457,6 +460,69 @@ final class NovaSeekComprehensiveTests: XCTestCase {
         XCTAssertTrue(assembledSystem.contains("серебряный браслет"), "Tiny bracelet detail from page 1 must be recalled!")
         XCTAssertTrue(assembledSystem.contains("обещала Каю") || assembledSystem.contains("407"), "Promise & room number must be recalled!")
         XCTAssertTrue(assembledSystem.contains("жасмином"), "Small tea habit must be recalled!")
+    }
+
+    // 8. REGENERATE RESPONSE VARIANTS (< 1 / N >) & KV-CACHE PREFIX REUSE TEST
+    @MainActor
+    func testRegeneratePreservesPastVariantsAndSwitchesFavoritePlusKVCachePrefix() async throws {
+        // Verify KV-cache prefix matcher reuses maximum shared prefix (leaving >=1 token for logits)
+        XCTAssertEqual(LlamaCppBackend.reusablePrefixLength(cached: [1, 2, 3, 4, 5], incoming: [1, 2, 3, 4, 5]), 4)
+        XCTAssertEqual(LlamaCppBackend.reusablePrefixLength(cached: [1, 2, 3, 4], incoming: [1, 2, 3, 4, 9, 10]), 4)
+        XCTAssertEqual(LlamaCppBackend.reusablePrefixLength(cached: [1, 2, 9], incoming: [1, 2, 3, 4]), 2)
+
+        let (db, keyStore, dir) = try makeIsolatedVaultDatabase()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fakeGGUFURL = dir.appendingPathComponent("valid_var.gguf")
+        var ggufBytes = Data([0x47, 0x47, 0x55, 0x46, 0x03, 0x00, 0x00, 0x00])
+        ggufBytes.append(Data(repeating: 0, count: 2048))
+        try ggufBytes.write(to: fakeGGUFURL)
+
+        let modelStore = ModelStore(database: db, customDirectory: dir)
+        let fastDesc = CuratedModelCatalog.models.first(where: { $0.category == .fast })!
+        try db.saveInstalledModel(InstalledModelRecord(id: fastDesc.id, descriptor: fastDesc, localRelativePath: "valid_var.gguf", verifiedFileSize: 2056))
+        modelStore.reloadInstalledModels()
+
+        let orchestrator = ChatOrchestrator(
+            database: db,
+            modelStore: modelStore,
+            aiBackend: DeterministicTestBackend()
+        )
+        orchestrator.settings.webSearchEnabled = false
+
+        // First answer -> Variant #1
+        orchestrator.sendUserPrompt("Опиши рассвет над горами.")
+        while orchestrator.isGenerating { try await Task.sleep(nanoseconds: 15_000_000) }
+        guard let assistantMsg1 = orchestrator.conversationStore.activeMessages.last else {
+            XCTFail("Expected assistant message")
+            return
+        }
+        let firstAnswerText = assistantMsg1.content
+        XCTAssertTrue(firstAnswerText.contains("Вариант #1"))
+
+        // Regenerate -> Variant #2 (Variant #1 must remain preserved!)
+        orchestrator.regenerateAssistantMessage(assistantMsg1.id)
+        while orchestrator.isGenerating { try await Task.sleep(nanoseconds: 15_000_000) }
+
+        guard let afterRegen = orchestrator.conversationStore.activeMessages.last else {
+            XCTFail("Expected regenerated assistant message")
+            return
+        }
+        XCTAssertEqual(afterRegen.totalVariantsCount, 2)
+        XCTAssertEqual(afterRegen.activeVariantIndex, 1)
+        XCTAssertTrue(afterRegen.content.contains("Вариант #2"))
+
+        // Switch back to Variant #1 (the user liked the previous answer!)
+        orchestrator.selectAssistantVariant(messageID: afterRegen.id, variantIndex: 0)
+        XCTAssertEqual(orchestrator.conversationStore.activeMessages.last?.activeVariantIndex, 0)
+        XCTAssertEqual(orchestrator.conversationStore.activeMessages.last?.content, firstAnswerText)
+
+        // Verify persisted across full SQLite reload!
+        let reopenedDB = try SQLiteDatabaseManager(databaseURL: db.databaseURL, cryptoVault: DatabaseCryptoVault(keyStore: keyStore))
+        let persistedMsgs = try reopenedDB.fetchMessages(for: afterRegen.conversationID)
+        XCTAssertEqual(persistedMsgs.last?.totalVariantsCount, 2)
+        XCTAssertEqual(persistedMsgs.last?.activeVariantIndex, 0)
+        XCTAssertEqual(persistedMsgs.last?.content, firstAnswerText)
     }
 
     private func makeStoredZipArchive(entryName: String, payload: Data) -> Data {

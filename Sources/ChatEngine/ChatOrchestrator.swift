@@ -86,6 +86,36 @@ public final class ChatOrchestrator: ObservableObject {
 
         // Automatically scan & permanently index any unindexed chats on first launch!
         triggerBackgroundDeepIndexingForAllUnindexedChats()
+
+        // Pre-warm preferred local model in background so the first reply starts immediately!
+        prewarmPreferredModelIfSafe()
+    }
+
+    public func prewarmPreferredModelIfSafe() {
+        guard loadedModelRecord == nil,
+              !modelStore.installedModels.isEmpty else { return }
+
+        let targetRecord = modelStore.installedModels.first(where: { $0.id == settings.selectedModelID })
+            ?? modelStore.installedModels.first
+        guard let record = targetRecord else { return }
+
+        let verdict = modelStore.compatibility(for: record.descriptor)
+        guard case .optimal = verdict else { return }
+
+        Task { [weak self] in
+            guard let self, !self.isGenerating, self.loadedModelRecord == nil else { return }
+            let url = self.modelStore.resolveLocalURL(for: record)
+            if (try? await self.aiBackend.loadModel(
+                record,
+                modelFileURL: url,
+                contextLength: self.settings.contextWindowTokens,
+                gpuLayers: self.settings.gpuLayers,
+                threads: DeviceHardwareMonitor.optimalInferenceThreads()
+            )) != nil {
+                self.loadedModelRecord = record
+                self.refreshDeviceSnapshot()
+            }
+        }
     }
 
     // MARK: - Autonomous Full-Conversation Deep Reader & Forever Micro-Fact Memory
@@ -254,21 +284,59 @@ public final class ChatOrchestrator: ObservableObject {
         activityStatus = .idle
     }
 
+    /// Regenerates an assistant message while PRESERVING all previous answers so the user can switch between `< 1 / N >` versions!
     public func regenerateAssistantMessage(_ messageID: UUID) {
         guard !isGenerating,
               let convID = conversationStore.activeConversationID,
-              let idx = conversationStore.activeMessages.firstIndex(where: { $0.id == messageID }) else { return }
+              let idx = conversationStore.activeMessages.firstIndex(where: { $0.id == messageID }),
+              conversationStore.activeMessages[idx].role == .assistant else { return }
 
-        let targetSeq = conversationStore.activeMessages[idx].sequenceIndex
-        conversationStore.truncateMessagesFrom(conversationID: convID, sequenceIndex: targetSeq)
+        var existingMsg = conversationStore.activeMessages[idx]
 
-        guard let precedingUser = conversationStore.activeMessages.last(where: { $0.role == .user }) else { return }
+        // Preserve any previous answer as variant[0] before creating a new variant
+        if existingMsg.responseVariants.isEmpty {
+            existingMsg.responseVariants = [
+                MessageResponseVariant(
+                    content: existingMsg.content,
+                    reasoningContent: existingMsg.reasoningContent,
+                    citations: existingMsg.citations,
+                    searchQueriesExecuted: existingMsg.searchQueriesExecuted,
+                    metrics: existingMsg.metrics,
+                    createdAt: existingMsg.createdAt
+                )
+            ]
+        }
+
+        // Remove any messages strictly AFTER this assistant turn, keeping this message and all its saved versions!
+        conversationStore.truncateMessagesFrom(conversationID: convID, sequenceIndex: existingMsg.sequenceIndex + 1)
+
+        // Append fresh empty variant slot and select it for streaming
+        let newVariant = MessageResponseVariant(content: "", createdAt: Date())
+        existingMsg.responseVariants.append(newVariant)
+        existingMsg.activeVariantIndex = existingMsg.responseVariants.count - 1
+        existingMsg.content = ""
+        existingMsg.reasoningContent = nil
+        existingMsg.citations = []
+        existingMsg.searchQueriesExecuted = []
+        existingMsg.metrics = nil
+        conversationStore.updateStreamingMessage(existingMsg, persistToDisk: true)
+
+        guard let precedingUser = conversationStore.activeMessages.last(where: {
+            $0.role == .user && $0.sequenceIndex < existingMsg.sequenceIndex
+        }) else { return }
+
         launchGenerationPipeline(
             conversationID: convID,
             latestUserPrompt: precedingUser.content,
             latestAttachments: precedingUser.attachments,
-            continuationTargetMessage: nil
+            continuationTargetMessage: nil,
+            regeneratingTargetMessage: existingMsg
         )
+    }
+
+    public func selectAssistantVariant(messageID: UUID, variantIndex: Int) {
+        guard !isGenerating else { return }
+        conversationStore.selectResponseVariant(messageID: messageID, variantIndex: variantIndex)
     }
 
     public func editUserMessage(_ messageID: UUID, updatedText: String) {
@@ -319,7 +387,8 @@ public final class ChatOrchestrator: ObservableObject {
         conversationID: UUID,
         latestUserPrompt: String,
         latestAttachments: [FileAttachment],
-        continuationTargetMessage: ChatMessage?
+        continuationTargetMessage: ChatMessage?,
+        regeneratingTargetMessage: ChatMessage? = nil
     ) {
         activeGenerationTask?.cancel()
         activityStatus = .processingContext(tokens: max(1, latestUserPrompt.count / 3))
@@ -329,7 +398,8 @@ public final class ChatOrchestrator: ObservableObject {
                 conversationID: conversationID,
                 latestUserPrompt: latestUserPrompt,
                 latestAttachments: latestAttachments,
-                continuationTargetMessage: continuationTargetMessage
+                continuationTargetMessage: continuationTargetMessage,
+                regeneratingTargetMessage: regeneratingTargetMessage
             )
         }
     }
@@ -338,7 +408,8 @@ public final class ChatOrchestrator: ObservableObject {
         conversationID: UUID,
         latestUserPrompt: String,
         latestAttachments: [FileAttachment],
-        continuationTargetMessage: ChatMessage?
+        continuationTargetMessage: ChatMessage?,
+        regeneratingTargetMessage: ChatMessage?
     ) async {
         do {
             // 0. Ensure 100% of this conversation's history (even a freshly imported 700-page DeepSeek chat!)
@@ -455,15 +526,22 @@ public final class ChatOrchestrator: ObservableObject {
                 memorySection: memoryBlock,
                 webSearchSection: webContextSection,
                 maxContextTokens: effectiveContextLimit,
-                reservedOutputTokens: modeParams.maxTokens
+                reservedOutputTokens: modeParams.maxTokens,
+                excludingMessageID: regeneratingTargetMessage?.id
             )
 
             activityStatus = .processingContext(tokens: promptTurns.reduce(0) { $0 + $1.content.count / 3 })
 
-            // 5. Prepare or reuse streaming Assistant Message
+            // 5. Prepare or reuse streaming Assistant Message (supports Continue & Regenerate Variants!)
             var streamingMessage: ChatMessage
             if let contMsg = continuationTargetMessage {
                 streamingMessage = contMsg
+            } else if var regenMsg = regeneratingTargetMessage {
+                regenMsg.citations = citations
+                regenMsg.searchQueriesExecuted = executedQueries
+                regenMsg.syncActiveVariantFromCurrentFields()
+                streamingMessage = regenMsg
+                conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: false)
             } else {
                 streamingMessage = ChatMessage(
                     conversationID: conversationID,
@@ -477,7 +555,7 @@ public final class ChatOrchestrator: ObservableObject {
                 conversationStore.appendMessage(streamingMessage)
             }
 
-            // 6. Stream Tokens from Local AI Engine without blocking SwiftUI
+            // 6. Stream Tokens from Local AI Engine with low-overhead 20Hz UI batching so Metal runs at full speed
             let forceThink = (activeWorkMode == .reasoning && decision.selectedModel.descriptor.supportsReasoningTokens && continuationTargetMessage == nil)
             let stream = aiBackend.generateStream(
                 turns: promptTurns,
@@ -501,42 +579,52 @@ public final class ChatOrchestrator: ObservableObject {
                     tokenCounter += 1
                     let existingThink = streamingMessage.reasoningContent ?? ""
                     streamingMessage.reasoningContent = existingThink + chunk
+                    streamingMessage.syncActiveVariantFromCurrentFields()
                     let now = CFAbsoluteTimeGetCurrent()
                     let speed = Double(tokenCounter) / max(0.05, now - genStart)
                     liveTokensPerSecond = speed
-                    if now - lastUIUpdate >= 0.033 { // Smooth ~30 FPS UI updates
+                    if now - lastUIUpdate >= 0.05 {
                         lastUIUpdate = now
                         activityStatus = .thinking(tokensPerSec: speed)
-                        conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: tokenCounter % 40 == 0)
+                        conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: tokenCounter % 80 == 0)
                     }
 
                 case .answerToken(let chunk):
                     tokenCounter += 1
                     streamingMessage.content += chunk
+                    streamingMessage.syncActiveVariantFromCurrentFields()
                     let now = CFAbsoluteTimeGetCurrent()
                     let speed = Double(tokenCounter) / max(0.05, now - genStart)
                     liveTokensPerSecond = speed
-                    if now - lastUIUpdate >= 0.033 {
+                    if now - lastUIUpdate >= 0.05 {
                         lastUIUpdate = now
                         activityStatus = .generating(tokensPerSec: speed, ttftMs: liveTTFTMs)
-                        conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: tokenCounter % 40 == 0)
+                        conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: tokenCounter % 80 == 0)
                     }
 
                 case .completed(let metrics):
                     streamingMessage.metrics = metrics
+                    streamingMessage.syncActiveVariantFromCurrentFields()
                     liveTokensPerSecond = metrics.tokensPerSecond
                     liveTTFTMs = metrics.timeToFirstTokenMs
                     conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: true)
                 }
             }
 
-            // Guarantee final persistence, incremental permanent micro-fact indexing & WAL checkpoint
+            // Final persistence & non-blocking background fact extraction so next reply is ready immediately!
+            streamingMessage.syncActiveVariantFromCurrentFields()
             conversationStore.updateStreamingMessage(streamingMessage, persistToDisk: true)
-            _ = try? await deepReader.analyzeEntireConversationIfNeeded(conversationID: conversationID)
-            conversationStore.refreshActiveConversationFacts()
             database.flushWriteAheadLog()
             refreshDeviceSnapshot()
             activityStatus = .idle
+
+            let readerRef = self.deepReader
+            Task.detached(priority: .utility) { [weak self] in
+                _ = try? await readerRef.analyzeEntireConversationIfNeeded(conversationID: conversationID)
+                await MainActor.run {
+                    self?.conversationStore.refreshActiveConversationFacts()
+                }
+            }
 
         } catch {
             database.flushWriteAheadLog()

@@ -150,6 +150,8 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
                     attachments_json TEXT NOT NULL,
                     search_queries_json TEXT NOT NULL,
                     metrics_json TEXT,
+                    variants_json TEXT,
+                    active_variant_index INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     is_edited INTEGER NOT NULL DEFAULT 0
                 );
@@ -232,6 +234,8 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
             // Safe schema migration for existing v2 databases
             try? execRaw("ALTER TABLE conversations ADD COLUMN deep_indexed_up_to_seq INTEGER NOT NULL DEFAULT 0;")
             try? execRaw("ALTER TABLE conversations ADD COLUMN permanent_fact_count INTEGER NOT NULL DEFAULT 0;")
+            try? execRaw("ALTER TABLE messages ADD COLUMN variants_json TEXT;")
+            try? execRaw("ALTER TABLE messages ADD COLUMN active_variant_index INTEGER NOT NULL DEFAULT 0;")
         }
     }
 
@@ -574,14 +578,18 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
         let encCitations = try cryptoVault.encrypt(encodeToString(message.citations) ?? "[]", aad: "messages:cite:\(msgIDStr)")
         let encAttachments = try cryptoVault.encrypt(encodeToString(message.attachments) ?? "[]", aad: "messages:att:\(msgIDStr)")
         let encQueries = try cryptoVault.encrypt(encodeToString(message.searchQueriesExecuted) ?? "[]", aad: "messages:qry:\(msgIDStr)")
+        let encVariants: String? = message.responseVariants.isEmpty
+            ? nil
+            : try cryptoVault.encrypt(encodeToString(message.responseVariants) ?? "[]", aad: "messages:var:\(msgIDStr)")
         let metricsJSON = message.metrics.flatMap { encodeToString($0) }
 
         let stmt = try prepare("""
             INSERT INTO messages (
                 id, conversation_id, external_message_id, sequence_index, role,
                 content, reasoning_content, citations_json, attachments_json,
-                search_queries_json, metrics_json, created_at, is_edited
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                search_queries_json, metrics_json, variants_json, active_variant_index,
+                created_at, is_edited
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 sequence_index = excluded.sequence_index,
                 content = excluded.content,
@@ -590,6 +598,8 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
                 attachments_json = excluded.attachments_json,
                 search_queries_json = excluded.search_queries_json,
                 metrics_json = excluded.metrics_json,
+                variants_json = excluded.variants_json,
+                active_variant_index = excluded.active_variant_index,
                 is_edited = excluded.is_edited;
         """)
         defer { sqlite3_finalize(stmt) }
@@ -604,8 +614,10 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
         bindText(stmt, index: 9, value: encAttachments)
         bindText(stmt, index: 10, value: encQueries)
         bindOptionalText(stmt, index: 11, value: metricsJSON)
-        sqlite3_bind_double(stmt, 12, message.createdAt.timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 13, message.isEdited ? 1 : 0)
+        bindOptionalText(stmt, index: 12, value: encVariants)
+        sqlite3_bind_int64(stmt, 13, Int64(message.activeVariantIndex))
+        sqlite3_bind_double(stmt, 14, message.createdAt.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 15, message.isEdited ? 1 : 0)
         try stepDone(stmt)
 
         // Update zero-plaintext HMAC blind index
@@ -688,7 +700,8 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
             let stmt = try prepare("""
                 SELECT id, conversation_id, external_message_id, sequence_index, role,
                        content, reasoning_content, citations_json, attachments_json,
-                       search_queries_json, metrics_json, created_at, is_edited
+                       search_queries_json, metrics_json, variants_json, active_variant_index,
+                       created_at, is_edited
                 FROM messages
                 WHERE conversation_id = ?
                 ORDER BY sequence_index ASC, created_at ASC;
@@ -1332,8 +1345,11 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
         let attachments: [FileAttachment] = decodeFromString(decAttachmentsJSON) ?? []
         let searchQueries: [String] = decodeFromString(decQueriesJSON) ?? []
         let metrics: GenerationMetrics? = columnText(stmt, index: 10).flatMap { decodeFromString($0) }
-        let created = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11))
-        let edited = sqlite3_column_int(stmt, 12) != 0
+        let decVariantsJSON = try cryptoVault.decryptOptional(columnText(stmt, index: 11), aad: "messages:var:\(idStr)")
+        let variants: [MessageResponseVariant] = decVariantsJSON.flatMap { decodeFromString($0) } ?? []
+        let activeVariantIdx = Int(sqlite3_column_int64(stmt, 12))
+        let created = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13))
+        let edited = sqlite3_column_int(stmt, 14) != 0
 
         return ChatMessage(
             id: id,
@@ -1347,6 +1363,8 @@ public final class SQLiteDatabaseManager: @unchecked Sendable {
             attachments: attachments,
             searchQueriesExecuted: searchQueries,
             metrics: metrics,
+            responseVariants: variants,
+            activeVariantIndex: activeVariantIdx,
             createdAt: created,
             isEdited: edited
         )

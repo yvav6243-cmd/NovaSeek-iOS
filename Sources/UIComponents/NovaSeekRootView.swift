@@ -10,7 +10,7 @@ import ConversationManager
 import ModelManager
 import ChatEngine
 
-// MARK: - Main DeepSeek-Inspired iPhone Root View (Section 3, 13, 15, 20)
+// MARK: - Clean Minimalist DeepSeek-Inspired iPhone Root View
 
 public struct NovaSeekRootView: View {
     @ObservedObject public var orchestrator: ChatOrchestrator
@@ -49,33 +49,8 @@ public struct NovaSeekRootView: View {
         let lang = settings.language
 
         ZStack(alignment: .leading) {
-            // Primary Chat Navigation Area
             NavigationStack {
                 VStack(spacing: 0) {
-                    if let banner = orchestrator.routingBannerText {
-                        HStack(spacing: 6) {
-                            Image(systemName: "cpu")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.accentColor)
-                            Text(banner)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            Button {
-                                orchestrator.routingBannerText = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.03))
-                    }
-
                     chatMessagesScrollArea(language: lang)
 
                     BottomChatComposerView(
@@ -91,71 +66,48 @@ public struct NovaSeekRootView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                                 isSidebarOpen.toggle()
                             }
                         } label: {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 17, weight: .semibold))
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 17, weight: .medium))
                         }
                     }
 
                     ToolbarItem(placement: .principal) {
-                        modelSelectorPill(language: lang)
+                        cleanModelTitleMenu(language: lang)
                     }
 
                     ToolbarItem(placement: .primaryAction) {
-                        HStack(spacing: 12) {
-                            if conversationStore.activeConversation != nil {
-                                Button {
-                                    activeModal = .chatChronicle
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "brain.head.profile")
-                                            .font(.system(size: 15, weight: .semibold))
-                                        if conversationStore.activeConversationFacts.count > 0 {
-                                            Text("\(conversationStore.activeConversationFacts.count)")
-                                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        }
-                                    }
-                                    .foregroundStyle(Color.accentColor)
-                                }
-                                .accessibilityLabel("Память этого чата")
-                            }
-
-                            Button {
-                                _ = conversationStore.createNewConversation(
-                                    title: L10n.tr(.newChat, language: lang),
-                                    mode: orchestrator.activeWorkMode
-                                )
-                            } label: {
-                                Image(systemName: "square.and.pencil")
-                                    .font(.system(size: 17, weight: .semibold))
-                            }
-                            .keyboardShortcut("n", modifiers: [.command])
+                        Button {
+                            _ = conversationStore.createNewConversation(
+                                title: L10n.tr(.newChat, language: lang),
+                                mode: orchestrator.activeWorkMode
+                            )
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 17, weight: .medium))
                         }
+                        .keyboardShortcut("n", modifiers: [.command])
                     }
                 }
             }
             .disabled(isSidebarOpen)
 
-            // Scrim Overlay when Sidebar is open
             if isSidebarOpen {
-                Color.black.opacity(0.35)
+                Color.black.opacity(0.30)
                     .ignoresSafeArea()
                     .onTapGesture {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.9)) {
                             isSidebarOpen = false
                         }
                     }
-            }
 
-            // Slide-Out Chat History Drawer
-            if isSidebarOpen {
                 ChatHistorySidebarView(
                     orchestrator: orchestrator,
                     onSelectConversation: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.9)) {
                             isSidebarOpen = false
                         }
                     },
@@ -180,19 +132,17 @@ public struct NovaSeekRootView: View {
                         activeModal = .settings
                     }
                 )
-                .frame(width: 308)
+                .frame(width: 300)
                 .background(.regularMaterial)
                 .transition(.move(edge: .leading))
                 .zIndex(10)
             }
 
-            // App Switcher Multitasking Privacy Curtain (Section 20)
             if lockController.isObscuredInAppSwitcher && !lockController.isLocked {
                 AppSwitcherPrivacyCurtainView()
                     .zIndex(40)
             }
 
-            // Mandatory Face ID / Passcode Lock Screen (Section 20)
             if lockController.isLocked {
                 FaceIDLockShieldView(
                     lockController: lockController,
@@ -201,28 +151,27 @@ public struct NovaSeekRootView: View {
                 .zIndex(50)
             }
 
-            // Floating Toast Notification
             if copiedFeedbackVisible || orchestrator.toastMessage != nil {
                 VStack {
                     Text(orchestrator.toastMessage ?? L10n.tr(.copiedToast, language: lang))
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
                         .background(.ultraThickMaterial, in: Capsule())
-                        .shadow(radius: 8)
-                        .padding(.top, 56)
+                        .shadow(color: .black.opacity(0.12), radius: 6)
+                        .padding(.top, 54)
                     Spacer()
                 }
+                .frame(maxWidth: .infinity)
                 .zIndex(20)
                 .onAppear {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                         copiedFeedbackVisible = false
                         orchestrator.toastMessage = nil
                     }
                 }
             }
 
-            // Hidden External Hardware Keyboard Shortcuts (Section 13)
             keyboardShortcutsOverlay
         }
         .preferredColorScheme(resolvedColorScheme)
@@ -254,16 +203,13 @@ public struct NovaSeekRootView: View {
                 orchestrator.attachFileURLs(urls)
             }
         }
-        // Drag & Drop support for documents, code, GGUF models, and DeepSeek JSON/ZIP archives (Section 4 & 10)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleDroppedProviders(providers)
             return true
         }
-        // Share Sheet / Open-In URL handler (Section 4)
         .onOpenURL { incomingURL in
             handleIncomingExternalFile(incomingURL)
         }
-        // Crash, Background Persistence, App Switcher Privacy & Auto-Lock Safeguard (Section 15 & 20)
         .onChange(of: scenePhase) { _, newPhase in
             lockController.handleSceneTransition(
                 isActive: newPhase == .active,
@@ -281,14 +227,27 @@ public struct NovaSeekRootView: View {
         }
     }
 
-    // MARK: - Top Model Selector Pill
+    // MARK: - Clean Centered Header Menu (Model + Chat Memory Chronicle)
 
-    private func modelSelectorPill(language: AppLanguage) -> some View {
+    private func cleanModelTitleMenu(language: AppLanguage) -> some View {
         Menu {
+            if conversationStore.activeConversation != nil {
+                Button {
+                    activeModal = .chatChronicle
+                } label: {
+                    Label(
+                        "Память этого чата (\(conversationStore.activeConversationFacts.count))",
+                        systemImage: "brain.head.profile"
+                    )
+                }
+                Divider()
+            }
+
             Toggle(L10n.tr(.autoRouter, language: language), isOn: $settings.smartRouterEnabled)
             Divider()
+
             if modelStore.installedModels.isEmpty {
-                Button("Скачать первую модель...") {
+                Button("Скачать модель…") {
                     activeModal = .modelManager
                 }
             } else {
@@ -314,6 +273,7 @@ public struct NovaSeekRootView: View {
                     }
                 }
             }
+
             Divider()
             Button {
                 activeModal = .modelManager
@@ -321,44 +281,40 @@ public struct NovaSeekRootView: View {
                 Label(L10n.tr(.modelManager, language: language), systemImage: "cpu")
             }
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(orchestrator.loadedModelRecord != nil ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-                Text(currentModelHeaderTitle(language: language))
-                    .font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 4) {
+                Text(currentHeaderTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06), in: Capsule())
         }
     }
 
-    private func currentModelHeaderTitle(language: AppLanguage) -> String {
+    private var currentHeaderTitle: String {
         if let loaded = orchestrator.loadedModelRecord {
-            return settings.smartRouterEnabled ? "Auto • \(loaded.descriptor.name)" : loaded.descriptor.name
+            return loaded.descriptor.name
         }
-        if modelStore.installedModels.isEmpty {
-            return "Выбрать модель"
+        if let firstInstalled = modelStore.installedModels.first {
+            return firstInstalled.descriptor.name
         }
-        return settings.smartRouterEnabled ? L10n.tr(.autoRouter, language: language) : (modelStore.installedModels.first?.descriptor.name ?? "NovaSeek")
+        return "NovaSeek"
     }
 
-    // MARK: - Center Messages Stream & Welcome Empty State
+    // MARK: - Chat Stream & Airy Minimal Welcome View
 
     private func chatMessagesScrollArea(language: AppLanguage) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 if conversationStore.activeMessages.isEmpty {
-                    welcomeHeroView(language: language)
-                        .padding(.top, 44)
-                        .padding(.horizontal, 20)
+                    minimalWelcomeView(language: langOrFallback(language))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 96)
+                        .padding(.horizontal, 28)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: 22) {
                         ForEach(conversationStore.activeMessages) { msg in
                             let isStreamingThis = orchestrator.isGenerating && msg.id == conversationStore.activeMessages.last?.id && msg.role == .assistant
                             MessageRowView(
@@ -374,6 +330,9 @@ public struct NovaSeekRootView: View {
                                 onContinueAnswer: {
                                     orchestrator.continueAssistantMessage(msg.id)
                                 },
+                                onSelectVariant: { newIdx in
+                                    orchestrator.selectAssistantVariant(messageID: msg.id, variantIndex: newIdx)
+                                },
                                 onOpenCitation: { cite in
                                     activeWebCitation = cite
                                 },
@@ -385,13 +344,13 @@ public struct NovaSeekRootView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 14)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: conversationStore.activeMessages.count) { _, _ in
                 if let lastID = conversationStore.activeMessages.last?.id {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
                 }
@@ -399,119 +358,60 @@ public struct NovaSeekRootView: View {
         }
     }
 
-    private func welcomeHeroView(language: AppLanguage) -> some View {
-        VStack(spacing: 22) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.16, green: 0.40, blue: 0.98), Color(red: 0.36, green: 0.24, blue: 0.94)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 68, height: 68)
-                    .shadow(color: .blue.opacity(0.28), radius: 14, y: 6)
-                Image(systemName: "sparkles")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(.white)
-            }
+    private func langOrFallback(_ l: AppLanguage) -> AppLanguage { l }
 
-            VStack(spacing: 6) {
-                Text(L10n.tr(.appName, language: language))
-                    .font(.system(size: 27, weight: .bold))
-                Text(L10n.tr(.appTagline, language: language))
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Text(L10n.tr(.offlineReadyBadge, language: language))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.11), in: Capsule())
-                    .padding(.top, 4)
-            }
+    private func minimalWelcomeView(language: AppLanguage) -> some View {
+        VStack(spacing: 18) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 56, height: 56)
+                .background(Color.accentColor.opacity(0.10), in: Circle())
+
+            Text(language == .english ? "How can I help?" : (language == .kazakh ? "Қалай көмектесемін?" : "Чем помочь?"))
+                .font(.system(size: 24, weight: .semibold))
 
             if modelStore.installedModels.isEmpty {
-                VStack(spacing: 10) {
-                    Text(L10n.tr(.noModelInstalledTitle, language: language))
-                        .font(.system(size: 16, weight: .bold))
-                    Text(L10n.tr(.noModelInstalledSubtitle, language: language))
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button {
-                        activeModal = .modelManager
-                    } label: {
-                        Label(L10n.tr(.modelManager, language: language), systemImage: "arrow.down.circle.fill")
-                            .font(.system(size: 14.5, weight: .semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(16)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-            }
-
-            // Quick Starter Cards
-            VStack(spacing: 10) {
-                quickActionRow(
-                    icon: "tray.and.arrow.down.fill",
-                    title: "Импортировать историю чатов из DeepSeek",
-                    subtitle: "Поддержка JSON и ZIP с сохранением рассуждений и кода"
-                ) {
-                    activeModal = .deepSeekImport
-                }
-
-                quickActionRow(
-                    icon: "brain.head.profile",
-                    title: "Режим глубокого рассуждения (Reasoning)",
-                    subtitle: "Математика, логика, архитектура кода шаг за шагом"
-                ) {
-                    orchestrator.setWorkMode(.reasoning)
-                    composerText = "Реши задачу шаг за шагом и проверь ответ: "
-                }
-
-                quickActionRow(
-                    icon: "globe",
-                    title: "Актуальный поиск в интернете с источниками",
-                    subtitle: "Приватный запрос без отправки истории переписки"
-                ) {
-                    orchestrator.setWorkMode(.webSearch)
-                    composerText = "Какие сейчас лучшие открытые AI-модели для запуска на смартфоне?"
-                }
-            }
-        }
-    }
-
-    private func quickActionRow(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
+                Button {
+                    activeModal = .modelManager
+                } label: {
+                    Label("Установить локальную модель", systemImage: "arrow.down.circle")
                         .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                .buttonStyle(.borderedProminent)
+                .clipShape(Capsule())
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        activeModal = .deepSeekImport
+                    } label: {
+                        Label("Импорт DeepSeek", systemImage: "tray.and.arrow.down")
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.055), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        orchestrator.setWorkMode(.writing)
+                    } label: {
+                        Label("Режим RP / Тексты", systemImage: "pencil.and.outline")
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.055), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(.plain)
     }
 
-    // MARK: - Helpers & Drop/Open Handlers
+    // MARK: - Helpers & Share Sheet / Open-In Handlers
 
     private var resolvedColorScheme: ColorScheme? {
         switch settings.theme {
@@ -561,14 +461,14 @@ public struct NovaSeekRootView: View {
         let ext = url.pathExtension.lowercased()
         if ext == "gguf" || ext == "mlmodelc" {
             if let _ = try? modelStore.importLocalModelFile(from: url) {
-                orchestrator.toastMessage = "Модель «\(url.lastPathComponent)» успешно импортирована!"
+                orchestrator.toastMessage = "Модель «\(url.lastPathComponent)» импортирована"
             }
         } else if ext == "zip" || url.lastPathComponent.lowercased().contains("conversations") {
             Task {
                 if let rep = try? await orchestrator.deepSeekImporter.importFromFileURL(url) {
                     conversationStore.reloadAll()
                     orchestrator.triggerBackgroundDeepIndexingForAllUnindexedChats()
-                    orchestrator.toastMessage = "Импортировано чатов DeepSeek: \(rep.importedConversations) • Изучение деталей запущено"
+                    orchestrator.toastMessage = "Импортировано чатов: \(rep.importedConversations)"
                 }
             }
         } else {

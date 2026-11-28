@@ -57,10 +57,22 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
     #if canImport(LlamaSwift) || canImport(llama)
     private var modelPtr: OpaquePointer?
     private var contextPtr: OpaquePointer?
+    private var cachedKVTokens: [llama_token] = []
     private static let backendInitOnce: Void = {
         llama_backend_init()
     }()
     #endif
+
+    /// Pure-Swift longest-common-prefix helper (reuses cached KV tokens while always re-evaluating at least 1 final token for logits).
+    public static func reusablePrefixLength<T: Equatable>(cached: [T], incoming: [T]) -> Int {
+        guard !cached.isEmpty, incoming.count > 1 else { return 0 }
+        let limit = min(cached.count, incoming.count - 1)
+        var i = 0
+        while i < limit && cached[i] == incoming[i] {
+            i += 1
+        }
+        return i
+    }
 
     public init() {}
 
@@ -115,6 +127,7 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                 if let ctx = self.contextPtr, let mem = llama_get_memory(ctx) {
                     llama_memory_clear(mem, true)
                 }
+                self.cachedKVTokens.removeAll(keepingCapacity: true)
                 #endif
                 continuation.resume()
             }
@@ -174,11 +187,20 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
 
                 var cparams = llama_context_default_params()
                 cparams.n_ctx = UInt32(max(512, adaptedCtx))
-                cparams.n_batch = 512
+                cparams.n_batch = 1024
                 cparams.n_ubatch = 512
                 let safeThreads = Int32(max(2, min(8, threads)))
                 cparams.n_threads = safeThreads
                 cparams.n_threads_batch = safeThreads
+                #if !targetEnvironment(simulator)
+                if snapshot.hasMetalGPU {
+                    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
+                    cparams.offload_kqv = true
+                    cparams.op_offload = true
+                    cparams.type_k = GGML_TYPE_Q8_0
+                    cparams.type_v = GGML_TYPE_Q8_0
+                }
+                #endif
 
                 guard let ctx = llama_init_from_model(loadedModel, cparams) else {
                     llama_model_free(loadedModel)
@@ -188,6 +210,7 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
 
                 self.modelPtr = loadedModel
                 self.contextPtr = ctx
+                self.cachedKVTokens.removeAll(keepingCapacity: true)
                 self.stateLock.lock()
                 self.currentRecord = record
                 self.currentContextLength = adaptedCtx
@@ -232,11 +255,6 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                     return
                 }
 
-                // Clear KV cache prior to clean turn evaluation
-                if let mem = llama_get_memory(ctx) {
-                    llama_memory_clear(mem, true)
-                }
-
                 let startWall = CFAbsoluteTimeGetCurrent()
                 let shouldForceThink = forceReasoningPrefix && record.descriptor.supportsReasoningTokens
                 let formatted = ChatPromptFormatter.format(
@@ -270,7 +288,6 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                 // Ensure prompt fits inside n_ctx with room for generation
                 let maxPromptAllowed = max(256, activeCtxLimit - min(parameters.maxTokens, activeCtxLimit / 3))
                 if promptTokens.count > maxPromptAllowed {
-                    // Keep BOS + leading system prefix + tail tokens
                     let headCount = min(192, maxPromptAllowed / 4)
                     let tailCount = maxPromptAllowed - headCount
                     let head = Array(promptTokens.prefix(headCount))
@@ -278,13 +295,34 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                     promptTokens = head + tail
                 }
 
-                // Evaluate prompt in 512-token batches with instant cancellation support
-                let batchCapacity: Int32 = 512
+                // FAST PATH: Reuse warm Metal KV-cache prefix across turns & instant Regenerate!
+                var commonPrefix = Self.reusablePrefixLength(cached: self.cachedKVTokens, incoming: promptTokens)
+                if let mem = llama_get_memory(ctx) {
+                    if commonPrefix > 0 {
+                        let trimmedOK = llama_memory_seq_rm(mem, 0, llama_pos(commonPrefix), -1)
+                        if !trimmedOK {
+                            llama_memory_clear(mem, true)
+                            self.cachedKVTokens.removeAll(keepingCapacity: true)
+                            commonPrefix = 0
+                        } else {
+                            self.cachedKVTokens = Array(self.cachedKVTokens.prefix(commonPrefix))
+                        }
+                    } else {
+                        llama_memory_clear(mem, true)
+                        self.cachedKVTokens.removeAll(keepingCapacity: true)
+                    }
+                } else {
+                    commonPrefix = 0
+                    self.cachedKVTokens.removeAll(keepingCapacity: true)
+                }
+
+                // Evaluate ONLY the new suffix tokens in 1024-token batches!
+                let batchCapacity: Int32 = 1024
                 var batch = llama_batch_init(batchCapacity, 0, 1)
                 defer { llama_batch_free(batch) }
 
-                var evaluatedPos: Int32 = 0
-                var offset = 0
+                var evaluatedPos: Int32 = Int32(commonPrefix)
+                var offset = commonPrefix
                 while offset < promptTokens.count {
                     if self.cancelFlag.isCancelled || Task.isCancelled {
                         let metrics = GenerationMetrics(
@@ -315,9 +353,11 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
 
                     let decodeStatus = llama_decode(ctx, batch)
                     if decodeStatus != 0 {
+                        self.cachedKVTokens.removeAll(keepingCapacity: true)
                         continuation.finish(throwing: NovaSeekError.inferenceFailed("Ошибка llama_decode на этапе prefill (код \(decodeStatus)). Попробуйте уменьшить размер контекста в настройках."))
                         return
                     }
+                    self.cachedKVTokens.append(contentsOf: promptTokens[offset..<(offset + chunkLen)])
                     evaluatedPos += Int32(chunkLen)
                     offset += chunkLen
                 }
@@ -408,8 +448,10 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
                     evaluatedPos += 1
 
                     if llama_decode(ctx, batch) != 0 {
+                        self.cachedKVTokens.removeAll(keepingCapacity: true)
                         break
                     }
+                    self.cachedKVTokens.append(newToken)
                 }
 
                 let leftoverUTF8 = utf8Accumulator.flushRemaining()
@@ -453,6 +495,7 @@ public final class LlamaCppBackend: AIBackendProtocol, @unchecked Sendable {
 
     private func freeNativeHandles() {
         #if canImport(LlamaSwift) || canImport(llama)
+        cachedKVTokens.removeAll(keepingCapacity: false)
         if let ctx = contextPtr {
             llama_free(ctx)
             contextPtr = nil

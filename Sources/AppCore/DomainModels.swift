@@ -429,6 +429,34 @@ public struct GenerationMetrics: Codable, Hashable, Sendable {
     }
 }
 
+public struct MessageResponseVariant: Codable, Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public var content: String
+    public var reasoningContent: String?
+    public var citations: [WebCitation]
+    public var searchQueriesExecuted: [String]
+    public var metrics: GenerationMetrics?
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        content: String,
+        reasoningContent: String? = nil,
+        citations: [WebCitation] = [],
+        searchQueriesExecuted: [String] = [],
+        metrics: GenerationMetrics? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.content = content
+        self.reasoningContent = reasoningContent
+        self.citations = citations
+        self.searchQueriesExecuted = searchQueriesExecuted
+        self.metrics = metrics
+        self.createdAt = createdAt
+    }
+}
+
 public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let id: UUID
     public var conversationID: UUID
@@ -441,6 +469,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public var attachments: [FileAttachment]
     public var searchQueriesExecuted: [String]
     public var metrics: GenerationMetrics?
+    public var responseVariants: [MessageResponseVariant]
+    public var activeVariantIndex: Int
     public var createdAt: Date
     public var isEdited: Bool
 
@@ -456,6 +486,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         attachments: [FileAttachment] = [],
         searchQueriesExecuted: [String] = [],
         metrics: GenerationMetrics? = nil,
+        responseVariants: [MessageResponseVariant] = [],
+        activeVariantIndex: Int = 0,
         createdAt: Date = Date(),
         isEdited: Bool = false
     ) {
@@ -470,8 +502,38 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         self.attachments = attachments
         self.searchQueriesExecuted = searchQueriesExecuted
         self.metrics = metrics
+        self.responseVariants = responseVariants
+        self.activeVariantIndex = activeVariantIndex
         self.createdAt = createdAt
         self.isEdited = isEdited
+    }
+
+    public var totalVariantsCount: Int {
+        max(1, responseVariants.count)
+    }
+
+    /// Synchronizes the active variant entry with the message's top-level content/reasoning/metrics.
+    public mutating func syncActiveVariantFromCurrentFields() {
+        guard !responseVariants.isEmpty,
+              activeVariantIndex >= 0,
+              activeVariantIndex < responseVariants.count else { return }
+        responseVariants[activeVariantIndex].content = content
+        responseVariants[activeVariantIndex].reasoningContent = reasoningContent
+        responseVariants[activeVariantIndex].citations = citations
+        responseVariants[activeVariantIndex].searchQueriesExecuted = searchQueriesExecuted
+        responseVariants[activeVariantIndex].metrics = metrics
+    }
+
+    /// Switches active response variant (e.g., `< 1 / 3 >`) and updates top-level fields used by context and UI.
+    public mutating func applyVariant(at index: Int) {
+        guard index >= 0, index < responseVariants.count else { return }
+        let chosen = responseVariants[index]
+        activeVariantIndex = index
+        content = chosen.content
+        reasoningContent = chosen.reasoningContent
+        citations = chosen.citations
+        searchQueriesExecuted = chosen.searchQueriesExecuted
+        metrics = chosen.metrics
     }
 }
 
