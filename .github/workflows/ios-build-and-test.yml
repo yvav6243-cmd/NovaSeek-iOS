@@ -1,0 +1,66 @@
+name: NovaSeek iOS Security Tests & IPA Build
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build-iphone:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Latest Stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Run Unit, Integration & Security Tests (All 13 Modules)
+        run: swift test --parallel
+
+      - name: Install XcodeGen & Generate NovaSeek.xcodeproj
+        run: |
+          brew list xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Build Native iPhone Release App (arm64) & Package IPA
+        run: |
+          xcodebuild build \
+            -project NovaSeek.xcodeproj \
+            -scheme NovaSeek \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/NovaSeek.app build/Payload/
+          codesign --force --deep --sign - build/Payload/NovaSeek.app || true
+          cd build && zip -qry NovaSeek-iPhone.ipa Payload
+
+      - name: Upload NovaSeek-iPhone.ipa Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaSeek-iPhone-IPA
+          path: build/NovaSeek-iPhone.ipa
+
+      - name: Publish Updated IPA to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          name: "NovaSeek v2.0 — Personal Local AI for iPhone (Maximum Security Edition)"
+          body: |
+            ### NovaSeek v2.0 — Native On-Device AI Assistant for iPhone
+            - **AES-256-GCM Encrypted Database**: Full encryption of chats, DeepSeek imports, `<think>` traces, attachments, and local AI memory with HMAC-SHA256 blind search index (zero plaintext on disk).
+            - **Keychain + Secure Enclave**: Hardware-backed key protection (`WhenUnlockedThisDeviceOnly`).
+            - **Face ID & App Switcher Protection**: Configurable biometric lock with passcode fallback and multitasking privacy curtain.
+            - **Local GGUF (llama.cpp Metal GPU) + Core ML + Privacy-Safe Web Search**.
+          files: build/NovaSeek-iPhone.ipa
+          prerelease: false
