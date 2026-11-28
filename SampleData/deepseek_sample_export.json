@@ -1,0 +1,38 @@
+[
+  {
+    "id": "deepseek_sample_r1_001",
+    "title": "Архитектура асинхронного движка на Swift 6",
+    "inserted_at": "2026-10-18T14:30:00Z",
+    "updated_at": "2026-10-18T14:35:12Z",
+    "model": "deepseek-reasoner",
+    "mapping": {
+      "root": {
+        "id": "root",
+        "parent": null,
+        "children": ["node_1"]
+      },
+      "node_1": {
+        "id": "node_1",
+        "parent": "root",
+        "children": [],
+        "message": {
+          "inserted_at": 1760797800,
+          "fragments": [
+            {
+              "type": "REQUEST",
+              "content": "Покажи пример потоковой генерации токенов через AsyncThrowingStream в Swift без утечек памяти."
+            },
+            {
+              "type": "THINK",
+              "content": "Пользователь просит чистый пример на Swift с AsyncThrowingStream и корректной отменой через onTermination, чтобы избежать retain cycle и утечек ресурсов."
+            },
+            {
+              "type": "RESPONSE",
+              "content": "Ниже приведён безопасный шаблон потоковой генерации с обработкой `onTermination`:\n\n```swift\nfunc tokenStream() -> AsyncThrowingStream<String, Error> {\n    AsyncThrowingStream { continuation in\n        let task = Task {\n            for i in 1...5 {\n                try Task.checkCancellation()\n                continuation.yield(\"Токен #\\(i) \")\n            }\n            continuation.finish()\n        }\n        continuation.onTermination = { _ in\n            task.cancel()\n        }\n    }\n}\n```"
+            }
+          ]
+        }
+      }
+    }
+  }
+]
