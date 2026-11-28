@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 import AppCore
 import SecurityManager
 import SettingsManager
@@ -273,6 +276,7 @@ public struct NovaSeekRootView: View {
                 orchestrator.database.flushWriteAheadLog()
             } else if newPhase == .active {
                 orchestrator.refreshDeviceSnapshot()
+                consumeSharedInboxIfPresent()
             }
         }
     }
@@ -546,6 +550,14 @@ public struct NovaSeekRootView: View {
     }
 
     private func handleIncomingExternalFile(_ url: URL) {
+        if url.scheme?.lowercased() == "novaseek" {
+            if url.host == "shared-inbox" {
+                consumeSharedInboxIfPresent()
+            } else if url.host == "shared-pasteboard" {
+                consumeSharedPasteboardIfPresent(url: url)
+            }
+            return
+        }
         let ext = url.pathExtension.lowercased()
         if ext == "gguf" || ext == "mlmodelc" {
             if let _ = try? modelStore.importLocalModelFile(from: url) {
@@ -562,5 +574,35 @@ public struct NovaSeekRootView: View {
         } else {
             orchestrator.attachFileURLs([url])
         }
+    }
+
+    private func consumeSharedInboxIfPresent() {
+        guard let inbox = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: "group.com.novaseek.shared")?
+            .appendingPathComponent("SharedInbox", isDirectory: true),
+              let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil),
+              !files.isEmpty else { return }
+
+        for fileURL in files {
+            let tempDest = FileManager.default.temporaryDirectory.appendingPathComponent(fileURL.lastPathComponent)
+            try? FileManager.default.removeItem(at: tempDest)
+            if (try? FileManager.default.moveItem(at: fileURL, to: tempDest)) != nil {
+                handleIncomingExternalFile(tempDest)
+            }
+        }
+    }
+
+    private func consumeSharedPasteboardIfPresent(url: URL) {
+        #if canImport(UIKit)
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let name = comps?.queryItems?.first(where: { $0.name == "name" })?.value ?? "shared_export.json"
+        guard let data = UIPasteboard.general.data(forPasteboardType: "com.novaseek.shared.payload"),
+              !data.isEmpty else { return }
+        UIPasteboard.general.setData(Data(), forPasteboardType: "com.novaseek.shared.payload")
+        let tempDest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        if (try? data.write(to: tempDest, options: [.atomic])) != nil {
+            handleIncomingExternalFile(tempDest)
+        }
+        #endif
     }
 }
