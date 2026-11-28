@@ -49,12 +49,13 @@ jobs:
       - name: Publish Sideloadly-Verified IPA to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.1
-          name: "NovaSeek v2.0.1 — Sideloadly Verified Build (Fixed App Extension Placeholder)"
+          tag_name: v2.1.0
+          name: "NovaSeek v2.1.0 — Faster Metal KV-Cache, Saved Regenerated Versions (< 1/N >) & Clean Minimal UI"
           body: |
-            ### NovaSeek v2.0.1 — Sideloadly Ready IPA for iPhone
-            - **Fixed Sideloadly `IXErrorDomain Code=2 / Code=17`**: Preserved complete `NSExtension` dictionary (`NSExtensionPointIdentifier`, `NSExtensionPrincipalClass`, `NSExtensionActivationRule`) in `PlugIns/NovaSeekShareExtension.appex/Info.plist` and `App/Info.plist` (`GENERATE_INFOPLIST_FILE=NO`).
-            - **Inside-Out Strict Code Signing**: Signed `Frameworks/llama.framework` → `PlugIns/NovaSeekShareExtension.appex` → `NovaSeek.app` and removed restricted `extended-virtual-addressing` entitlement incompatible with Free Apple IDs.
-            - **Verified by 12-Point Automated `Scripts/validate_ipa.sh`**.
+            ### NovaSeek v2.1.0 — Sideloadly Verified iPhone Build
+            - **Saved Regenerated Variants (`< 1 / N >`)**: Regenerating an answer keeps all past versions encrypted in SQLite so you can flip back and keep whichever response you liked best.
+            - **Major Inference Speedup**: Real Metal KV-cache prefix reuse (`llama_memory_seq_rm`), Flash Attention, `Q8_0` KV-cache quantization, background model pre-warming, and non-blocking post-reply fact indexing.
+            - **Clean Minimalist UI**: Streamlined DeepSeek-inspired interface with unified bottom composer pill and uncluttered header.
+            - **Sideloadly 12-Point Verified**: Validated by `Scripts/validate_ipa.sh` (`NSExtension` intact, inside-out strict signatures).
           files: Build/IPA/NovaSeek.ipa
           prerelease: false
